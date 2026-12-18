@@ -1,0 +1,1416 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>Contador YOLO26 — best26.onnx</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    :root {
+      --bg: #0f172a; --card: #1e293b; --border: #334155;
+      --text: #f1f5f9; --muted: #94a3b8; --accent: #f97316;
+      --accent-2: #fb923c; --ok: #22c55e; --err: #ef4444; --warn: #eab308;
+    }
+    html, body { height: 100%; }
+    body {
+      font-family: system-ui, -apple-system, sans-serif;
+      background: var(--bg); color: var(--text);
+      display: flex; flex-direction: column; min-height: 100vh;
+      font-size: 14px; overflow: hidden;
+    }
+    /* ---- Barra de progreso (fixed top, solo durante carga del modelo) ---- */
+    #prog-wrap {
+      position: fixed; top: 0; left: 0; right: 0; z-index: 200;
+      display: none; height: 3px; background: transparent; overflow: hidden;
+    }
+    #prog-wrap.show { display: block; }
+    #prog-bar { height: 100%; width: 0%; background: var(--accent); transition: width .2s; }
+    /* ---- Status (va en el footer) ---- */
+    #status {
+      font-size: 10px; color: var(--muted); white-space: nowrap;
+      max-width: 45vw; overflow: hidden; text-overflow: ellipsis;
+    }
+    #status.ok { color: var(--ok); }
+    #status.err { color: var(--err); }
+    #status.busy { color: var(--warn); }
+
+    /* ---- Galería ---- */
+    #gallery {
+      flex: 1; padding: 8px; overflow: auto;
+      display: flex; flex-direction: row; gap: 10px; align-items: stretch;
+      min-height: 0;
+    }
+    body.portrait #gallery { flex-direction: column; }
+    .photo-card {
+      background: var(--card); border: 1px solid var(--border);
+      border-radius: 10px; overflow: hidden; position: relative;
+      display: flex; flex-direction: column;
+      flex: 0 0 320px; min-width: 320px; min-height: 0;
+    }
+    body.portrait .photo-card { flex: 0 0 auto; min-width: 0; }
+    .photo-card.selected { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent); }
+    .photo-head {
+      display: flex; align-items: center; gap: 6px;
+      padding: 6px 8px; border-bottom: 1px solid var(--border); flex-wrap: wrap;
+    }
+    .photo-head .total-label { font-weight: 700; font-size: 13px; color: var(--text); white-space: nowrap; }
+    .photo-head .total-label b { color: var(--accent); font-size: 15px; }
+    .photo-head .empty-chip {
+      font-size: 10px; color: var(--muted); border: 1px dashed var(--muted);
+      padding: 1px 6px; border-radius: 4px; white-space: nowrap;
+    }
+    .photo-head .count-circles { display: flex; gap: 3px; flex-wrap: wrap; flex: 1; }
+    .count-circle {
+      width: 22px; height: 22px; border-radius: 50%;
+      display: inline-flex; align-items: center; justify-content: center;
+      color: white; font-size: 11px; font-weight: 700;
+      border: 1.5px solid rgba(255,255,255,.25); box-shadow: 0 1px 3px rgba(0,0,0,.4);
+    }
+    /* ---- Zoom inline (4): la foto se agranda DENTRO del card ---- */
+    .photo-wrap {
+      position: relative; flex: 1; background: #000;
+      min-height: 220px; overflow: hidden; cursor: grab;
+      touch-action: none;
+    }
+    .photo-wrap.zoomed { cursor: grab; }
+    .photo-wrap.dragging { cursor: grabbing; }
+    .photo-wrap img, .photo-wrap canvas {
+      position: absolute; top: 0; left: 0;
+      width: 100%; height: 100%; object-fit: contain;
+      transform-origin: center center;
+      pointer-events: none;
+    }
+    .photo-wrap canvas { z-index: 2; }
+    /* En modo zoom: MANTIENE aspect-ratio (object-fit: contain) y scale(2) */
+    .photo-wrap.zoomed img, .photo-wrap.zoomed canvas {
+      object-fit: contain;
+    }
+    .photo-name-float {
+      position: absolute; top: 5px; left: 5px; z-index: 3;
+      background: rgba(15,23,42,.8); color: white;
+      padding: 3px 7px; border-radius: 5px; font-size: 11px; font-weight: 700;
+      max-width: calc(100% - 50px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+      pointer-events: none;
+    }
+    .photo-zoom-btn {
+      position: absolute; top: 5px; right: 5px; z-index: 3;
+      width: 28px; height: 28px; border-radius: 6px;
+      background: rgba(15,23,42,.85); color: white; border: 1px solid var(--border);
+      font-size: 14px; cursor: pointer; line-height: 1;
+      display: flex; align-items: center; justify-content: center;
+    }
+    .photo-zoom-btn:hover { background: var(--accent); }
+    .photo-zoom-btn.active { background: var(--accent); }
+    .photo-stats {
+      padding: 6px 8px; border-top: 1px solid var(--border);
+      display: flex; gap: 6px; flex-wrap: wrap; align-items: center;
+      font-size: 11px; color: var(--muted);
+    }
+    .photo-stats .time-chip {
+      font-family: ui-monospace, monospace; font-size: 10px;
+      background: var(--bg); padding: 2px 5px; border-radius: 4px;
+      border: 1px solid var(--border); color: var(--text);
+    }
+    .photo-stats .deltas { display: flex; flex-wrap: wrap; gap: 3px; }
+    .delta-chip {
+      display: inline-flex; align-items: center; gap: 3px;
+      padding: 2px 5px; border-radius: 999px; font-size: 10px; font-weight: 600;
+      border: 1px solid var(--border);
+    }
+    .delta-chip .dc-dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
+    .delta-chip.pos { background: rgba(34,197,94,.15); color: var(--ok); }
+    .delta-chip.neg { background: rgba(239,68,68,.15); color: var(--err); }
+    .photo-stats .cached-tag {
+      font-size: 9px; color: var(--warn); border: 1px solid var(--warn);
+      padding: 1px 5px; border-radius: 4px;
+    }
+    .photo-stats .no-cache-tag {
+      font-size: 9px; color: var(--muted); border: 1px solid var(--border);
+      padding: 1px 5px; border-radius: 4px;
+    }
+    .photo-exif {
+      max-height: 0; overflow: hidden; transition: max-height .25s ease;
+      padding: 0 8px; border-top: 0 solid var(--border);
+    }
+    .photo-exif.open { max-height: 400px; overflow: auto; padding: 6px 8px; border-top: 1px solid var(--border); }
+    .photo-exif .exif-grid {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+      gap: 3px 10px; font-size: 11px; color: var(--muted);
+    }
+    .photo-exif b { color: var(--text); }
+    .photo-exif .more-link { grid-column: 1/-1; cursor: pointer; color: var(--accent); text-decoration: underline; margin-top: 3px; }
+
+    /* ---- Calendario ---- */
+    #calendar-panel {
+      background: var(--card); border-top: 1px solid var(--border);
+      padding: 6px 10px; max-height: 180px; overflow: auto;
+      flex-shrink: 0;
+    }
+    .cal-bar {
+      display: flex; align-items: center; gap: 6px; margin-bottom: 6px;
+      flex-wrap: wrap;
+    }
+    .cal-icons { display: flex; gap: 3px; }
+    .cal-icons button {
+      width: 30px; height: 30px; border-radius: 6px;
+      background: var(--bg); color: white; border: 1px solid var(--border);
+      cursor: pointer; font-size: 14px; line-height: 1; padding: 0;
+      display: flex; align-items: center; justify-content: center;
+      transition: background .15s, opacity .15s; position: relative;
+    }
+    .cal-icons button:hover:not(:disabled) { background: var(--accent); }
+    .cal-icons button.danger:hover:not(:disabled) { background: var(--err); }
+    .cal-icons button:disabled { opacity: .35; cursor: not-allowed; }
+    .cal-icons button.active { background: var(--accent); }
+    .cal-title { font-size: 12px; color: var(--accent); font-weight: 600; }
+    .cal-summary-inline { font-size: 11px; color: var(--muted); margin-left: auto; }
+    .cal-split { display: flex; gap: 10px; min-height: 130px; }
+    .cal-half { flex: 1; min-width: 0; }
+    .cal-half-title { font-size: 10px; color: var(--muted); margin-bottom: 3px; text-transform: uppercase; letter-spacing: .5px; }
+    #cal-month-list {
+      display: flex; flex-direction: column; gap: 1px;
+      max-height: 130px; overflow-y: auto; padding-right: 4px;
+    }
+    #cal-month-list .month-item {
+      padding: 2px 6px; border-radius: 4px; cursor: pointer; font-size: 11px;
+      display: flex; align-items: center; gap: 5px; border: 1px solid transparent;
+    }
+    #cal-month-list .month-item:hover { background: var(--bg); }
+    #cal-month-list .month-item.selected { background: var(--accent); color: white; font-weight: 700; }
+    #cal-month-list .month-item .month-count {
+      margin-left: auto; font-size: 8px; color: var(--muted);
+      background: var(--bg); padding: 0 4px; border-radius: 999px;
+    }
+    #cal-month-list .month-item.selected .month-count { color: white; background: rgba(255,255,255,.2); }
+    .cal-month-nav { display: flex; gap: 3px; margin-bottom: 3px; align-items: center; }
+    .cal-month-nav button {
+      background: var(--bg); color: white; border: 1px solid var(--border);
+      width: 20px; height: 20px; border-radius: 4px; cursor: pointer; font-size: 10px;
+    }
+    .cal-month-nav button:hover { background: var(--accent); }
+    .cal-month-nav .year-label { font-size: 11px; flex: 1; text-align: center; font-weight: 600; }
+    #cal-days-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px; max-width: 260px; }
+    .cal-dow { font-size: 8px; color: var(--muted); text-align: center; padding: 1px; text-transform: uppercase; }
+    .cal-day {
+      aspect-ratio: 1; display: flex; align-items: center; justify-content: center;
+      font-size: 9px; border-radius: 4px; cursor: pointer;
+      border: 1px solid transparent; position: relative;
+      background: var(--bg); color: var(--text); line-height: 1;
+    }
+    .cal-day:hover { border-color: var(--accent); }
+    .cal-day.other-month { color: #475569; opacity: .4; }
+    .cal-day.has-photos { border-color: var(--ok); }
+    .cal-day.has-photos::after {
+      content: ""; position: absolute; bottom: 2px; left: 50%; transform: translateX(-50%);
+      width: 4px; height: 4px; border-radius: 50%; background: var(--ok);
+    }
+    .cal-day.today { font-weight: 800; border-color: var(--accent); }
+    .cal-day.selected { background: var(--accent); color: white; font-weight: 700; }
+    .cal-day.disabled { cursor: default; opacity: .4; }
+    .cal-day.disabled:hover { border-color: transparent; }
+    .cal-collapse-btn {
+      display: none; background: var(--accent); color: white; border: none;
+      padding: 4px 10px; border-radius: 5px; cursor: pointer; font-size: 11px;
+    }
+    /* Estado colapsado (funciona por toggle manual Y por media query móvil) */
+    #calendar-panel.collapsed .cal-split,
+    #calendar-panel.collapsed .cal-title,
+    #calendar-panel.collapsed .cal-summary-inline { display: none; }
+
+    /* ---- Footer ---- */
+    footer {
+      padding: 6px 10px; background: var(--card);
+      border-top: 1px solid var(--border);
+      display: flex; gap: 5px; flex-wrap: wrap; align-items: center;
+      flex-shrink: 0;
+    }
+    footer button {
+      background: var(--accent); color: white; border: none;
+      padding: 6px 11px; font-size: 12px; border-radius: 6px; cursor: pointer;
+      display: inline-flex; align-items: center; gap: 4px;
+    }
+    footer button:hover { background: var(--accent-2); }
+    footer button.secondary { background: var(--border); }
+    footer button.secondary:hover { background: #475569; }
+    footer .spacer { flex: 1; }
+    #orient-status {
+      font-size: 10px; color: var(--text); padding: 3px 7px;
+      border: 1px solid var(--border); border-radius: 6px; cursor: pointer;
+    }
+
+    /* ---- Modales ---- */
+    .modal-overlay {
+      position: fixed; inset: 0; background: rgba(0,0,0,.7);
+      display: none; align-items: center; justify-content: center;
+      z-index: 100; padding: 16px;
+    }
+    .modal-overlay.show { display: flex; }
+    .modal-overlay .modal-content {
+      background: var(--card); border: 1px solid var(--border);
+      border-radius: 10px; max-width: 520px; width: 100%;
+      max-height: 85vh; overflow: auto; padding: 14px; position: relative;
+    }
+    .modal-overlay h3 { color: var(--accent); margin-bottom: 10px; font-size: 15px; padding-right: 36px; }
+    .modal-overlay .modal-close {
+      position: absolute; top: 10px; right: 10px;
+      width: 30px; height: 30px; border-radius: 50%;
+      background: var(--err); color: white; border: none;
+      font-size: 18px; cursor: pointer; line-height: 1; z-index: 101;
+      display: flex; align-items: center; justify-content: center;
+    }
+    .modal-overlay .modal-close:hover { background: #dc2626; }
+
+    #exif-modal table { width: 100%; font-size: 12px; border-collapse: collapse; }
+    #exif-modal td { padding: 4px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
+    #exif-modal td:first-child { color: var(--muted); width: 45%; }
+
+    .modal-actions { display: flex; gap: 6px; margin-top: 10px; }
+    .modal-actions button {
+      flex: 1; padding: 7px; border-radius: 6px; border: 1px solid var(--border);
+      background: var(--bg); color: white; cursor: pointer; font-size: 12px;
+    }
+    .modal-actions button.primary { background: var(--accent); }
+    .modal-actions button.danger { background: var(--err); }
+
+    /* ---- Settings modal unificado (3) ---- */
+    #settings-modal .modal-content { max-width: 540px; }
+    .set-section { margin-bottom: 14px; padding-bottom: 10px; border-bottom: 1px solid var(--border); }
+    .set-section:last-child { border-bottom: none; }
+    .set-section h4 { font-size: 12px; color: var(--accent); margin-bottom: 6px; }
+    /* Slider vertical: label+valor arriba, slider debajo ocupando todo el ancho */
+    .set-row { display: flex; flex-direction: column; gap: 3px; margin-bottom: 10px; }
+    .set-row .set-row-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .set-row label { flex: 1; font-size: 12px; }
+    .set-row .set-val {
+      font-family: ui-monospace, monospace; font-size: 11px; color: var(--accent);
+      min-width: 40px; text-align: right; font-weight: 700;
+    }
+    .set-row input[type=range] { width: 100%; accent-color: var(--accent); }
+    /* Fila con toggle: horizontal (label + switch en la misma línea) */
+    .set-row.toggle-row { flex-direction: row; align-items: center; gap: 8px; }
+    .toggle { position: relative; display: inline-block; width: 38px; height: 20px; flex: 0 0 auto; }
+    .toggle input {
+      position: absolute; inset: 0; width: 100%; height: 100%;
+      margin: 0; opacity: 0; cursor: pointer; z-index: 2;
+    }
+    .toggle .slider {
+      position: absolute; cursor: pointer; inset: 0;
+      background: var(--border); border-radius: 20px; transition: .2s;
+      pointer-events: none;
+    }
+    .toggle .slider::before {
+      content: ""; position: absolute; height: 14px; width: 14px;
+      left: 3px; top: 3px; background: white; border-radius: 50%; transition: .2s;
+    }
+    .toggle input:checked + .slider { background: var(--ok); }
+    .toggle input:checked + .slider::before { transform: translateX(18px); }
+    .set-hint { font-size: 10px; color: var(--muted); margin-top: -3px; margin-bottom: 6px; }
+    /* Parrilla de colores: se adapta al ancho disponible */
+    #color-list {
+      display: grid; grid-template-columns: repeat(auto-fill, minmax(95px, 1fr));
+      gap: 5px; margin-top: 4px;
+    }
+    .color-cell {
+      display: flex; flex-direction: column; align-items: center; gap: 3px;
+      padding: 5px 4px; border: 1px solid var(--border); border-radius: 6px;
+      cursor: pointer; background: var(--bg); position: relative;
+      transition: border-color .15s, transform .1s;
+    }
+    .color-cell:hover { border-color: var(--accent); transform: translateY(-1px); }
+    .color-cell.disabled { cursor: default; opacity: .7; }
+    .color-cell.disabled:hover { border-color: var(--border); transform: none; }
+    .color-cell .cls-swatch {
+      width: 28px; height: 28px; border-radius: 50%;
+      border: 2px solid rgba(255,255,255,.25); box-shadow: 0 1px 3px rgba(0,0,0,.4);
+    }
+    .color-cell .cls-swatch.empty-x {
+      background: transparent !important; border: 2px dashed var(--muted);
+    }
+    .color-cell .cls-name { font-size: 11px; font-weight: 600; color: var(--text); }
+    .color-cell .cls-name small { color: var(--muted); font-weight: 400; font-size: 9px; }
+    /* El input color real queda oculto pero funcional */
+    .color-cell input[type=color] {
+      position: absolute; inset: 0; width: 100%; height: 100%;
+      opacity: 0; cursor: pointer; border: none; padding: 0;
+    }
+
+    /* ---- Modal de cámara ---- */
+    #cam-modal {
+      position: fixed; inset: 0; background: rgba(0,0,0,.92);
+      display: none; flex-direction: column; align-items: center; justify-content: center;
+      z-index: 110; padding: 16px; gap: 10px;
+    }
+    #cam-modal.show { display: flex; }
+    #cam-modal video {
+      max-width: 100%; max-height: 70vh; border-radius: 10px;
+      border: 2px solid var(--accent); background: #000;
+    }
+    #cam-modal .cam-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
+    #cam-modal .cam-actions button {
+      padding: 9px 16px; border-radius: 8px; border: none;
+      background: var(--accent); color: white; cursor: pointer; font-size: 13px;
+    }
+    #cam-modal .cam-actions button.secondary { background: var(--border); }
+    #cam-modal .cam-status { color: white; font-size: 12px; }
+
+    /* Mini menú "retomar" */
+    .retake-menu {
+      position: fixed; background: var(--card); border: 1px solid var(--border);
+      border-radius: 8px; padding: 5px; z-index: 50;
+      box-shadow: 0 4px 12px rgba(0,0,0,.5);
+      display: flex; flex-direction: column; gap: 3px; min-width: 190px;
+    }
+    .retake-menu button {
+      background: var(--bg); color: white; border: 1px solid var(--border);
+      padding: 7px 9px; border-radius: 5px; cursor: pointer; font-size: 12px;
+      text-align: left; display: flex; align-items: center; gap: 5px;
+    }
+    .retake-menu button:hover { background: var(--accent); }
+
+    /* ============================================================
+       MODO MÓVIL PEQUEÑO (6.3) — pantalla angosta (<450px)
+       ============================================================ */
+    @media (max-width: 450px) {
+      #gallery { padding: 6px; gap: 8px; }
+      .photo-card { flex: 0 0 auto; min-width: 0; width: 100%; }
+      #calendar-panel { padding: 5px 8px; max-height: none; overflow: visible; }
+      .cal-collapse-btn { display: inline-block; }
+      .cal-bar { margin-bottom: 0; }
+      footer { padding: 5px 8px; }
+      footer button { padding: 5px 9px; font-size: 11px; }
+      #status { max-width: 30vw; }
+      .modal-overlay .modal-content { padding: 12px; }
+      #color-list { grid-template-columns: repeat(auto-fill, minmax(80px, 1fr)); }
+    }
+  </style>
+</head>
+<body>
+  <div id="prog-wrap"><div id="prog-bar"></div></div>
+  <div id="gallery"></div>
+
+  <div id="calendar-panel">
+    <div class="cal-bar">
+      <span class="cal-title">📅</span>
+      <div class="cal-icons">
+        <button id="act-retomar"   title="Retomar foto seleccionada"    disabled>🔁</button>
+        <button id="act-rescanear" title="Reescanear foto seleccionada" disabled>🔄</button>
+        <button id="act-borrar"    title="Borrar foto seleccionada" class="danger" disabled>🗑️</button>
+        <button id="act-info"      title="Mostrar/ocultar propiedades de todas las fotos">ℹ️</button>
+        <button id="act-settings"  title="Configuración y colores">⚙️</button>
+      </div>
+      <span class="cal-summary-inline" id="cal-summary"></span>
+      <button class="cal-collapse-btn" id="cal-collapse-btn">📅 Expandir</button>
+    </div>
+    <div class="cal-split">
+      <div class="cal-half">
+        <div class="cal-half-title">Mes</div>
+        <div class="cal-month-nav">
+          <button id="cal-year-prev" title="Año anterior">«</button>
+          <button id="cal-month-prev" title="Mes anterior">‹</button>
+          <span class="year-label" id="cal-year-label">—</span>
+          <button id="cal-month-next" title="Mes siguiente">›</button>
+          <button id="cal-year-next" title="Año siguiente">»</button>
+        </div>
+        <div id="cal-month-list"></div>
+      </div>
+      <div class="cal-half">
+        <div class="cal-half-title">Día <span id="cal-day-hint" style="color:var(--accent)"></span></div>
+        <div id="cal-days-grid"></div>
+      </div>
+    </div>
+  </div>
+
+  <footer>
+    <button id="add-btn">➕ Añadir foto</button>
+    <button id="clear-btn" class="secondary">🗑️ Borrar día</button>
+    <input type="file" id="file-input" accept="image/*" multiple style="display:none">
+    <span class="spacer"></span>
+    <span id="status">⏳ Cargando modelo…</span>
+    <span id="orient-status">🔀 Auto</span>
+  </footer>
+
+  <!-- EXIF modal -->
+  <div id="exif-modal" class="modal-overlay">
+    <button class="modal-close" title="Cerrar (también: Esc)">×</button>
+    <div class="modal-content">
+      <h3 id="exif-title">Propiedades de la foto</h3>
+      <table id="exif-table"></table>
+    </div>
+  </div>
+
+  <!-- Settings modal UNIFICADO (3) -->
+  <div id="settings-modal" class="modal-overlay">
+    <div class="modal-content">
+      <button class="modal-close">×</button>
+      <h3>⚙️ Configuración</h3>
+
+      <div class="set-section">
+        <h4>Detección</h4>
+        <div class="set-row">
+          <div class="set-row-top">
+            <label for="set-conf">% de aceptación (confianza)</label>
+            <span class="set-val" id="set-conf-val">25%</span>
+          </div>
+          <input type="range" id="set-conf" min="1" max="95" step="1" value="25">
+        </div>
+        <div class="set-hint">Solo se muestran detecciones con confianza ≥ a este valor.</div>
+        <div class="set-row">
+          <div class="set-row-top">
+            <label for="set-iou">Umbral de solape (IoU NMS)</label>
+            <span class="set-val" id="set-iou-val">0.45</span>
+          </div>
+          <input type="range" id="set-iou" min="10" max="90" step="1" value="45">
+        </div>
+        <div class="set-hint">Cajas que se solapan más de este % se consideran duplicadas.</div>
+      </div>
+
+      <div class="set-section">
+        <h4>Comportamiento</h4>
+        <div class="set-row toggle-row">
+          <label for="set-ask">Preguntar antes de alterar valores</label>
+          <span class="toggle"><input type="checkbox" id="set-ask" checked><span class="slider"></span></span>
+        </div>
+        <div class="set-hint">Al cambiar confianza/IoU pide confirmar y reescanear; cancelar revierte.</div>
+        <div class="set-row toggle-row">
+          <label for="set-cache">Caché de imágenes (IndexedDB)</label>
+          <span class="toggle"><input type="checkbox" id="set-cache" checked><span class="slider"></span></span>
+        </div>
+        <div class="set-hint">Guarda fotos y detecciones localmente. Al desactivarlo, nada se persiste.</div>
+        <div class="set-row toggle-row">
+          <label for="set-zoom">Zoom inline al hacer clic en 🔍</label>
+          <span class="toggle"><input type="checkbox" id="set-zoom" checked><span class="slider"></span></span>
+        </div>
+        <div class="set-hint">Clic en 🔍 (o doble clic en la foto) agranda al 200% dentro del card; arrastra para mover.</div>
+      </div>
+
+      <div class="set-section">
+        <h4>🎨 Colores de las clases</h4>
+        <div id="color-list"></div>
+        <div class="set-hint" style="margin-top:6px">La clase <b style="color:var(--muted)">X</b> (vacío) no suma al total: solo informa cuántos espacios vacíos hay.</div>
+      </div>
+
+      <div class="modal-actions">
+        <button id="color-reset">↺ Restablecer colores</button>
+        <button id="settings-cancel">Cancelar</button>
+        <button id="settings-save" class="primary">Aplicar cambios</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Cámara modal -->
+  <div id="cam-modal">
+    <div class="cam-status" id="cam-status">📷 Cámara</div>
+    <video id="cam-video" autoplay playsinline muted></video>
+    <div class="cam-actions">
+      <button id="cam-shot" class="primary">📸 Capturar</button>
+      <button id="cam-switch" class="secondary">🔄 Cambiar cámara</button>
+      <button id="cam-close" class="secondary">✕ Cerrar</button>
+    </div>
+  </div>
+
+  <script type="module">
+    import { YoloWeb, YoloStore } from "./yolo-web.js";
+
+    const MODELO     = "./best26.onnx";
+    const CLASES     = ["A","B","C","G","M","N","O","R","T","V","X"];
+    const INPUT_SIZE = 512;
+    const MAX_DRAW_SIZE = 1600;
+    const EMPTY_CLASS = "X";
+
+    const DEFAULT_SETTINGS = {
+      confidence: 0.25,
+      iou: 0.45,
+      askBeforeApply: true,
+      cacheEnabled: true,
+      zoomInline: true,
+      classColors: [...YoloWeb.palette(), "#64748b"],
+    };
+    function loadSettings() {
+      try {
+        const s = JSON.parse(localStorage.getItem("yolo-settings") || "{}");
+        const colors = (Array.isArray(s.classColors) && s.classColors.length === CLASES.length)
+          ? s.classColors : [...YoloWeb.palette(), "#64748b"];
+        return { ...DEFAULT_SETTINGS, ...s, classColors: colors };
+      } catch { return { ...DEFAULT_SETTINGS }; }
+    }
+    function saveSettings() {
+      try { localStorage.setItem("yolo-settings", JSON.stringify(settings)); } catch (e) {}
+    }
+
+    const settings = loadSettings();
+    const state = {
+      detector: null,
+      photos: [],
+      selectedId: null,
+      orientation: "auto",
+      currentDate: YoloStore.dateOf(Date.now()),
+      calMonth: new Date(),
+      datesWithPhotos: new Set(),
+      datesByMonth: {},
+      blobUrls: new Map(),
+      zoomedCards: new Set(),
+    };
+
+    const gallery   = document.getElementById("gallery");
+    const statusEl  = document.getElementById("status");
+    const fileInput = document.getElementById("file-input");
+    const orientStatus = document.getElementById("orient-status");
+    const calSummary = document.getElementById("cal-summary");
+    const progWrap = document.getElementById("prog-wrap");
+    const progBar  = document.getElementById("prog-bar");
+
+    // ====================================================================
+    // CARGAR MODELO (con progreso + WebGPU, 6.1)
+    // ====================================================================
+    try {
+      statusEl.textContent = "⏳ Descargando best26.onnx…";
+      statusEl.className = "busy";
+      progWrap.classList.add("show");
+      state.detector = await YoloWeb.load(MODELO, CLASES, INPUT_SIZE, {
+        executionProviders: ["webgpu", "wasm"],
+        onProgress: (frac) => {
+          const pct = Math.round(frac * 100);
+          progBar.style.width = pct + "%";
+          statusEl.textContent = `⏳ Descargando modelo… ${pct}%`;
+        },
+      });
+      progWrap.classList.remove("show");
+      const ep = state.detector.session?.handler?._epName
+        || (state.detector.session?.handler?.constructor?.name?.replace('OnnxruntimeWeb','').toLowerCase())
+        || "wasm";
+      statusEl.textContent = `✅ Modelo listo · ${ep}`;
+      statusEl.className = "ok";
+    } catch (err) {
+      progWrap.classList.remove("show");
+      statusEl.textContent = "❌ " + err.message;
+      statusEl.className = "err";
+      console.error(err);
+    }
+
+    // ====================================================================
+    // ORIENTACIÓN
+    // ====================================================================
+    function applyOrientation() {
+      let portrait;
+      if (state.orientation === "portrait") portrait = true;
+      else if (state.orientation === "landscape") portrait = false;
+      else portrait = window.matchMedia("(orientation: portrait)").matches || window.innerHeight > window.innerWidth;
+      document.body.classList.toggle("portrait", portrait);
+      orientStatus.textContent = state.orientation === "auto"
+        ? (portrait ? "↕️ V (auto)" : "↔️ H (auto)")
+        : (portrait ? "↕️ V" : "↔️ H");
+    }
+    applyOrientation();
+    window.addEventListener("resize", () => { applyOrientation(); handleSmallScreen(); });
+    window.addEventListener("orientationchange", applyOrientation);
+    orientStatus.addEventListener("click", () => {
+      state.orientation = state.orientation === "auto" ? "landscape" : state.orientation === "landscape" ? "portrait" : "auto";
+      applyOrientation();
+    });
+
+    // ====================================================================
+    // MÓVIL PEQUEÑO (6.3)
+    // ====================================================================
+    function handleSmallScreen() {
+      const panel = document.getElementById("calendar-panel");
+      const w = window.innerWidth;
+      if (w <= 450) {
+        if (!panel.classList.contains("user-expanded")) {
+          panel.classList.add("collapsed");
+          document.getElementById("cal-collapse-btn").textContent = "📅 Expandir";
+        }
+      } else {
+        panel.classList.remove("collapsed");
+        panel.classList.remove("user-expanded");
+      }
+    }
+    document.getElementById("cal-collapse-btn").addEventListener("click", () => {
+      const panel = document.getElementById("calendar-panel");
+      const collapsed = panel.classList.toggle("collapsed");
+      panel.classList.toggle("user-expanded", !collapsed);
+      document.getElementById("cal-collapse-btn").textContent = collapsed ? "📅 Expandir" : "📅 Contraer";
+    });
+    handleSmallScreen();
+
+    // ====================================================================
+    // BLOB URLS
+    // ====================================================================
+    function getBlobUrl(photo) {
+      if (state.blobUrls.has(photo.id)) return state.blobUrls.get(photo.id);
+      let blob = photo.blob;
+      if (!blob && photo.dataUrl) {
+        const url = photo.dataUrl;
+        fetch(url).then(r => r.blob()).then(b => {
+          photo.blob = b; delete photo.dataUrl;
+          YoloStore.put(photo);
+          const u = URL.createObjectURL(b);
+          state.blobUrls.set(photo.id, u);
+          const img = gallery.querySelector(`#card-${photo.id} img`);
+          if (img) img.src = u;
+        }).catch(() => {});
+        return url;
+      }
+      const u = URL.createObjectURL(blob);
+      state.blobUrls.set(photo.id, u);
+      return u;
+    }
+    function revokeBlobUrls() {
+      for (const u of state.blobUrls.values()) URL.revokeObjectURL(u);
+      state.blobUrls.clear();
+    }
+
+    // ====================================================================
+    // AÑADIR FOTO
+    // ====================================================================
+    document.getElementById("add-btn").addEventListener("click", () => fileInput.click());
+    fileInput.addEventListener("change", async (e) => {
+      const files = Array.from(e.target.files);
+      fileInput.value = "";
+      for (const file of files) await addPhotoFromFile(file);
+    });
+
+    async function addPhotoFromFile(file) {
+      const blob = file;
+      const imgForDetect = await blobToImage(blob);
+      const exif = await YoloWeb.parseExif(file);
+      statusEl.textContent = `🔍 Detectando en ${file.name}…`;
+      statusEl.className = "busy";
+      let detections = [];
+      try {
+        detections = await state.detector.detect(imgForDetect, {
+          confidence: settings.confidence, iou: settings.iou,
+        });
+      } catch (err) { console.error(err); }
+      statusEl.textContent = "✅ Modelo listo";
+      statusEl.className = "ok";
+      await savePhoto({ name: file.name || `foto_${Date.now()}.jpg`, blob, exif, detections, cached: false });
+    }
+
+    function blobToImage(blob) {
+      return new Promise((resolve, reject) => {
+        const url = URL.createObjectURL(blob);
+        const img = new Image();
+        img.onload = () => resolve(img);
+        img.onerror = (e) => { URL.revokeObjectURL(url); reject(e); };
+        img.src = url;
+      });
+    }
+
+    // --- Clase X (1): separa detecciones reales de vacíos ---
+    function splitEmpty(detections) {
+      const real = detections.filter(d => d.type !== EMPTY_CLASS);
+      const empty = detections.filter(d => d.type === EMPTY_CLASS);
+      return { real, empty };
+    }
+    function countByClass(detections) {
+      const m = {};
+      detections.forEach(d => m[d.type] = (m[d.type] || 0) + 1);
+      return m;
+    }
+
+    async function savePhoto(p) {
+      const addedAt = Date.now();
+      const { real, empty } = splitEmpty(p.detections || []);
+      const photo = {
+        id: "p" + addedAt + "_" + Math.random().toString(36).slice(2, 6),
+        date: state.currentDate,
+        name: p.name,
+        blob: p.blob,
+        exif: p.exif || {},
+        detections: p.detections || [],
+        total: real.length,
+        emptyCount: empty.length,
+        byClass: countByClass(real),
+        addedAt,
+        cached: !!p.cached,
+      };
+      if (settings.cacheEnabled) {
+        await YoloStore.put(photo);
+        state.datesWithPhotos.add(state.currentDate);
+        const ym = state.currentDate.slice(0, 7);
+        if (!state.datesByMonth[ym]) state.datesByMonth[ym] = new Set();
+        state.datesByMonth[ym].add(state.currentDate);
+      }
+      state.photos.push(photo);
+      state.selectedId = photo.id;
+      await refreshView();
+    }
+
+    async function rescanPhoto(photo) {
+      const img = await blobToImage(photo.blob);
+      statusEl.textContent = `🔍 Reescaneando ${photo.name}…`;
+      statusEl.className = "busy";
+      try {
+        photo.detections = await state.detector.detect(img, {
+          confidence: settings.confidence, iou: settings.iou,
+        });
+      } catch (e) { console.error(e); }
+      const { real, empty } = splitEmpty(photo.detections);
+      photo.total = real.length;
+      photo.emptyCount = empty.length;
+      photo.byClass = countByClass(real);
+      photo.cached = false;
+      statusEl.textContent = "✅ Modelo listo";
+      statusEl.className = "ok";
+      if (settings.cacheEnabled) await YoloStore.put(photo);
+    }
+
+    // ====================================================================
+    // ACCIONES GLOBALES (barra del calendario, 6.2)
+    // ====================================================================
+    const actRetomar  = document.getElementById("act-retomar");
+    const actRescan   = document.getElementById("act-rescanear");
+    const actBorrar   = document.getElementById("act-borrar");
+    const actInfo     = document.getElementById("act-info");
+    const actSettings = document.getElementById("act-settings");
+
+    function syncHeaderActions() {
+      const hasSel = !!state.selectedId;
+      actRetomar.disabled  = !hasSel;
+      actRescan.disabled   = !hasSel;
+      actBorrar.disabled   = !hasSel;
+    }
+
+    actRetomar.addEventListener("click", () => {
+      if (!state.selectedId) return;
+      showRetakeMenu(actRetomar, state.selectedId);
+    });
+
+    actRescan.addEventListener("click", async () => {
+      if (!state.selectedId) return;
+      if (!confirm("¿Reescanear la foto seleccionada?")) return;
+      const photo = state.photos.find(p => p.id === state.selectedId);
+      if (!photo) return;
+      await rescanPhoto(photo);
+      await refreshView();
+    });
+
+    actBorrar.addEventListener("click", async () => {
+      if (!state.selectedId) return;
+      const photo = state.photos.find(p => p.id === state.selectedId);
+      if (!photo) return;
+      if (!confirm(`¿Borrar la foto "${photo.name}"?`)) return;
+      await YoloStore.delete(state.selectedId);
+      state.photos = state.photos.filter(p => p.id !== state.selectedId);
+      state.selectedId = state.photos.length ? state.photos[state.photos.length-1].id : null;
+      await refreshView();
+    });
+
+    let allExifOpen = false;
+    actInfo.addEventListener("click", () => {
+      allExifOpen = !allExifOpen;
+      for (const p of state.photos) {
+        const el = document.getElementById("exif-" + p.id);
+        if (el) el.classList.toggle("open", allExifOpen);
+      }
+      actInfo.classList.toggle("active", allExifOpen);
+    });
+
+    actSettings.addEventListener("click", openSettingsModal);
+
+    // ====================================================================
+    // MENÚ "RETOMAR"
+    // ====================================================================
+    let retakeTargetId = null;
+    function showRetakeMenu(anchor, photoId) {
+      document.querySelectorAll(".retake-menu").forEach(m => m.remove());
+      retakeTargetId = photoId;
+      const menu = document.createElement("div");
+      menu.className = "retake-menu";
+      menu.innerHTML = `
+        <button data-src="camera">📷 Tomar foto con cámara</button>
+        <button data-src="local">📂 Elegir del dispositivo</button>
+        <button data-src="cancel" style="background:transparent;color:var(--muted)">Cancelar</button>
+      `;
+      document.body.appendChild(menu);
+      const rect = anchor.getBoundingClientRect();
+      menu.style.top = (rect.bottom + 4) + "px";
+      menu.style.left = Math.max(8, rect.right - 190) + "px";
+      menu.addEventListener("click", async (e) => {
+        const btn = e.target.closest("button");
+        if (!btn) return;
+        const src = btn.dataset.src;
+        menu.remove();
+        if (src === "camera") await openCamera("retake");
+        else if (src === "local") {
+          const input = document.createElement("input");
+          input.type = "file"; input.accept = "image/*";
+          input.onchange = async (ev) => {
+            const f = ev.target.files[0];
+            if (f) await replacePhoto(retakeTargetId, f);
+          };
+          input.click();
+        }
+      });
+      setTimeout(() => {
+        const onDoc = (ev) => {
+          if (!menu.contains(ev.target)) { menu.remove(); document.removeEventListener("click", onDoc); }
+        };
+        document.addEventListener("click", onDoc);
+      }, 0);
+    }
+
+    async function replacePhoto(oldId, file) {
+      const old = state.photos.find(p => p.id === oldId);
+      if (!old) return;
+      const blob = file;
+      const img = await blobToImage(blob);
+      const exif = await YoloWeb.parseExif(file);
+      statusEl.textContent = `🔍 Detectando en ${file.name}…`;
+      statusEl.className = "busy";
+      let detections = [];
+      try { detections = await state.detector.detect(img, { confidence: settings.confidence, iou: settings.iou }); }
+      catch (e) { console.error(e); }
+      statusEl.textContent = "✅ Modelo listo";
+      statusEl.className = "ok";
+      await YoloStore.delete(oldId);
+      const newId = "p" + Date.now() + "_" + Math.random().toString(36).slice(2, 6);
+      const { real, empty } = splitEmpty(detections);
+      Object.assign(old, {
+        id: newId, name: file.name, blob, exif, detections,
+        total: real.length, emptyCount: empty.length,
+        byClass: countByClass(real),
+        addedAt: Date.now(), cached: false,
+      });
+      state.selectedId = newId;
+      if (settings.cacheEnabled) await YoloStore.put(old);
+      await refreshView();
+    }
+
+    // ====================================================================
+    // CÁMARA
+    // ====================================================================
+    const camModal  = document.getElementById("cam-modal");
+    const camVideo  = document.getElementById("cam-video");
+    const camStatus = document.getElementById("cam-status");
+    let camStream = null, camFacing = "environment", camMode = "new";
+
+    async function openCamera(mode) {
+      camMode = mode;
+      camModal.classList.add("show");
+      camStatus.textContent = "📷 Iniciando cámara…";
+      try { await startCam(); }
+      catch (e) { camStatus.textContent = "❌ " + e.message; }
+    }
+    async function startCam() {
+      if (camStream) { camStream.getTracks().forEach(t => t.stop()); }
+      camStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: camFacing }, audio: false });
+      camVideo.srcObject = camStream;
+      await camVideo.play();
+      camStatus.textContent = "📷 Cámara activa — pulsa Capturar";
+    }
+    document.getElementById("cam-switch").addEventListener("click", async () => {
+      camFacing = camFacing === "environment" ? "user" : "environment";
+      try { await startCam(); } catch (e) { camStatus.textContent = "❌ " + e.message; }
+    });
+    document.getElementById("cam-shot").addEventListener("click", async () => {
+      if (!camStream) return;
+      const c = document.createElement("canvas");
+      c.width = camVideo.videoWidth; c.height = camVideo.videoHeight;
+      c.getContext("2d").drawImage(camVideo, 0, 0);
+      const blob = await new Promise(r => c.toBlob(r, "image/jpeg", 0.92));
+      const file = new File([blob], `cam_${Date.now()}.jpg`, { type: "image/jpeg" });
+      closeCam();
+      if (camMode === "retake" && retakeTargetId) await replacePhoto(retakeTargetId, file);
+      else await addPhotoFromFile(file);
+    });
+    document.getElementById("cam-close").addEventListener("click", closeCam);
+    function closeCam() {
+      if (camStream) { camStream.getTracks().forEach(t => t.stop()); camStream = null; }
+      camModal.classList.remove("show");
+    }
+
+    // ====================================================================
+    // MODAL EXIF
+    // ====================================================================
+    const modal = document.getElementById("exif-modal");
+    modal.addEventListener("click", (e) => { if (e.target === modal) modal.classList.remove("show"); });
+    modal.querySelector(".modal-close").addEventListener("click", () => modal.classList.remove("show"));
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        modal.classList.remove("show");
+        document.getElementById("settings-modal").classList.remove("show");
+        camModal.classList.remove("show");
+      }
+    });
+    window.showExif = function(id) {
+      const photo = state.photos.find(p => p.id === id);
+      if (!photo) return;
+      const t = document.getElementById("exif-table");
+      let html = "";
+      for (const [k, v] of Object.entries(photo.exif)) html += `<tr><td>${k}</td><td>${v ?? "—"}</td></tr>`;
+      html += `<tr><td colspan="2" style="padding-top:6px;color:var(--accent)"><b>Detecciones (${photo.total})</b></td></tr>`;
+      for (const [cls, n] of Object.entries(photo.byClass)) html += `<tr><td>Clase ${cls}</td><td>${n}</td></tr>`;
+      if (photo.emptyCount > 0) html += `<tr><td>Espacios vacíos (X)</td><td>${photo.emptyCount}</td></tr>`;
+      t.innerHTML = html;
+      document.getElementById("exif-title").textContent = "Propiedades — " + photo.name;
+      modal.classList.add("show");
+    };
+
+    // ====================================================================
+    // SETTINGS MODAL UNIFICADO (3)
+    // ====================================================================
+    const settingsModal = document.getElementById("settings-modal");
+    const colorList = document.getElementById("color-list");
+    let colorDraft = null;
+
+    function openSettingsModal() {
+      document.getElementById("set-conf").value = Math.round(settings.confidence * 100);
+      document.getElementById("set-conf-val").textContent = Math.round(settings.confidence * 100) + "%";
+      document.getElementById("set-iou").value = Math.round(settings.iou * 100);
+      document.getElementById("set-iou-val").textContent = settings.iou.toFixed(2);
+      document.getElementById("set-ask").checked = settings.askBeforeApply;
+      document.getElementById("set-cache").checked = settings.cacheEnabled;
+      document.getElementById("set-zoom").checked = settings.zoomInline;
+      colorDraft = [...settings.classColors];
+      renderColorList();
+      settingsModal.classList.add("show");
+    }
+    function renderColorList() {
+      colorList.innerHTML = CLASES.map((cls, i) => {
+        const isEmpty = cls === EMPTY_CLASS;
+        const swatchStyle = isEmpty ? '' : `style="background:${colorDraft[i]}"`;
+        const nameSuffix = isEmpty ? '<br><small>(vacío)</small>' : '';
+        return `
+          <div class="color-cell ${isEmpty ? 'disabled' : ''}" data-idx="${i}">
+            <span class="cls-swatch ${isEmpty ? 'empty-x' : ''}" ${swatchStyle}></span>
+            <span class="cls-name">Clase ${cls}${nameSuffix}</span>
+            ${isEmpty ? '' : `<input type="color" value="${colorDraft[i]}" data-idx="${i}" aria-label="Color clase ${cls}">`}
+          </div>
+        `;
+      }).join("");
+      colorList.querySelectorAll("input[type=color]").forEach(inp => {
+        inp.addEventListener("input", (e) => {
+          const idx = +e.target.dataset.idx;
+          const newColor = e.target.value.toLowerCase();
+          // Evitar repetir color: si ya existe en otra clase, no asignar
+          const usedElsewhere = colorDraft.some((c, ci) => ci !== idx && c.toLowerCase() === newColor);
+          if (usedElsewhere) {
+            // revertir el input al color anterior y avisar
+            e.target.value = colorDraft[idx];
+            e.stopPropagation();
+            // feedback visual: borde rojo breve
+            const cell = e.target.closest('.color-cell');
+            cell.style.borderColor = 'var(--err)';
+            setTimeout(() => { cell.style.borderColor = ''; }, 800);
+            return;
+          }
+          colorDraft[idx] = newColor;
+          const swatch = colorList.querySelectorAll(".cls-swatch")[idx];
+          if (swatch) swatch.style.background = newColor;
+        });
+      });
+    }
+    document.getElementById("set-conf").addEventListener("input", (e) => {
+      document.getElementById("set-conf-val").textContent = e.target.value + "%";
+    });
+    document.getElementById("set-iou").addEventListener("input", (e) => {
+      document.getElementById("set-iou-val").textContent = (e.target.value / 100).toFixed(2);
+    });
+    document.getElementById("settings-cancel").addEventListener("click", () => settingsModal.classList.remove("show"));
+    settingsModal.querySelector(".modal-close").addEventListener("click", () => settingsModal.classList.remove("show"));
+    document.getElementById("color-reset").addEventListener("click", () => {
+      colorDraft = [...YoloWeb.palette(), "#64748b"];
+      renderColorList();
+    });
+
+    document.getElementById("settings-save").addEventListener("click", async () => {
+      const newConf = +document.getElementById("set-conf").value / 100;
+      const newIou  = +document.getElementById("set-iou").value / 100;
+      const newAsk  = document.getElementById("set-ask").checked;
+      const newCache = document.getElementById("set-cache").checked;
+      const newZoom = document.getElementById("set-zoom").checked;
+
+      const confChanged = newConf !== settings.confidence || newIou !== settings.iou;
+
+      if (confChanged && state.photos.length > 0 && newAsk) {
+        const ok = confirm(
+          `Cambios de detección:\n` +
+          `• Confianza: ${Math.round(settings.confidence*100)}% → ${Math.round(newConf*100)}%\n` +
+          `• Solape (IoU): ${settings.iou.toFixed(2)} → ${newIou.toFixed(2)}\n\n` +
+          `¿Aplicar y REESCANEAR las ${state.photos.length} foto(s)?\n` +
+          `(Cancelar revierte al valor guardado)`
+        );
+        if (!ok) { settingsModal.classList.remove("show"); return; }
+      }
+
+      settings.confidence = newConf;
+      settings.iou = newIou;
+      settings.askBeforeApply = newAsk;
+      settings.zoomInline = newZoom;
+      settings.classColors = [...colorDraft];
+
+      if (settings.cacheEnabled && !newCache) {
+        if (confirm("Al desactivar la caché se borrarán todas las fotos guardadas localmente. ¿Continuar?")) {
+          await YoloStore.clear();
+          state.datesWithPhotos.clear();
+          state.datesByMonth = {};
+          state.photos = [];
+          state.selectedId = null;
+          revokeBlobUrls();
+          settings.cacheEnabled = false;
+        }
+      } else if (!settings.cacheEnabled && newCache) {
+        settings.cacheEnabled = true;
+      } else {
+        settings.cacheEnabled = newCache;
+      }
+      saveSettings();
+      settingsModal.classList.remove("show");
+
+      if (confChanged && state.photos.length > 0) {
+        statusEl.textContent = `🔍 Reescaneando ${state.photos.length} foto(s)…`;
+        statusEl.className = "busy";
+        for (const p of state.photos) await rescanPhoto(p);
+        statusEl.textContent = "✅ Modelo listo";
+        statusEl.className = "ok";
+      }
+      await refreshView();
+    });
+    settingsModal.addEventListener("click", (e) => { if (e.target === settingsModal) settingsModal.classList.remove("show"); });
+
+    // ====================================================================
+    // BORRAR DÍA
+    // ====================================================================
+    document.getElementById("clear-btn").addEventListener("click", async () => {
+      if (state.photos.length === 0) return;
+      if (!confirm(`¿Borrar las ${state.photos.length} fotos del ${state.currentDate}?`)) return;
+      for (const p of state.photos) await YoloStore.delete(p.id);
+      state.photos = [];
+      state.selectedId = null;
+      await refreshView();
+    });
+
+    // ====================================================================
+    // CALENDARIO 50/50
+    // ====================================================================
+    const calMonthList = document.getElementById("cal-month-list");
+    const calDaysGrid = document.getElementById("cal-days-grid");
+    const calYearLabel = document.getElementById("cal-year-label");
+    const calDayHint = document.getElementById("cal-day-hint");
+    const DOW = ["D","L","M","X","J","V","S"];
+    const MONTHS = ["Enero","Febrero","Marzo","Abril","Mayo","Junio",
+                    "Julio","Agosto","Septiembre","Octubre","Noviembre","Diciembre"];
+
+    async function refreshDatesWithPhotos() {
+      const dates = settings.cacheEnabled ? await YoloStore.listDates() : [];
+      state.datesWithPhotos = new Set(dates);
+      state.datesByMonth = {};
+      for (const d of dates) {
+        const ym = d.slice(0, 7);
+        if (!state.datesByMonth[ym]) state.datesByMonth[ym] = new Set();
+        state.datesByMonth[ym].add(d);
+      }
+    }
+
+    function renderMonthList() {
+      const y = state.calMonth.getFullYear();
+      calYearLabel.textContent = y;
+      const m = state.calMonth.getMonth();
+      calMonthList.innerHTML = MONTHS.map((mn, i) => {
+        const ym = `${y}-${String(i+1).padStart(2,"0")}`;
+        const count = state.datesByMonth[ym]?.size || 0;
+        const sel = i === m ? "selected" : "";
+        return `<div class="month-item ${sel}" data-month="${i}">${mn}<span class="month-count">${count}</span></div>`;
+      }).join("");
+      calMonthList.querySelectorAll(".month-item").forEach(el => {
+        el.addEventListener("click", () => {
+          state.calMonth = new Date(state.calMonth.getFullYear(), +el.dataset.month, 1);
+          renderCalendar();
+        });
+      });
+    }
+
+    function renderDaysGrid() {
+      const y = state.calMonth.getFullYear();
+      const m = state.calMonth.getMonth();
+      const first = new Date(y, m, 1);
+      const startDow = first.getDay();
+      const daysInMonth = new Date(y, m + 1, 0).getDate();
+      const daysPrev = new Date(y, m, 0).getDate();
+      const todayStr = YoloStore.dateOf(Date.now());
+      let html = DOW.map(d => `<div class="cal-dow">${d}</div>`).join("");
+      for (let i = startDow - 1; i >= 0; i--) {
+        const d = daysPrev - i;
+        const ds = YoloStore.dateOf(new Date(y, m - 1, d));
+        html += `<div class="cal-day other-month ${state.datesWithPhotos.has(ds) ? 'has-photos' : ''} disabled" data-date="${ds}">${d}</div>`;
+      }
+      for (let d = 1; d <= daysInMonth; d++) {
+        const ds = YoloStore.dateOf(new Date(y, m, d));
+        const has = state.datesWithPhotos.has(ds);
+        const isToday = ds === todayStr;
+        const isSel = ds === state.currentDate;
+        const future = new Date(y, m, d) > new Date(todayStr + "T23:59:59");
+        const cls = ["cal-day"];
+        if (has) cls.push("has-photos");
+        if (isToday) cls.push("today");
+        if (isSel) cls.push("selected");
+        if (future) cls.push("disabled");
+        html += `<div class="${cls.join(' ')}" data-date="${ds}">${d}</div>`;
+      }
+      const totalSoFar = startDow + daysInMonth;
+      for (let d = 1; d <= (42 - totalSoFar); d++) {
+        const ds = YoloStore.dateOf(new Date(y, m + 1, d));
+        html += `<div class="cal-day other-month ${state.datesWithPhotos.has(ds) ? 'has-photos' : ''} disabled" data-date="${ds}">${d}</div>`;
+      }
+      calDaysGrid.innerHTML = html;
+      calDayHint.textContent = `· ${MONTHS[m]} ${y}`;
+      calDaysGrid.querySelectorAll(".cal-day:not(.disabled)").forEach(el => {
+        el.addEventListener("click", () => selectDate(el.dataset.date));
+      });
+    }
+
+    function renderCalendar() {
+      renderMonthList();
+      renderDaysGrid();
+      calSummary.textContent = state.photos.length
+        ? `${state.photos.length} foto(s) · ${state.currentDate}`
+        : `Sin fotos · ${state.currentDate}`;
+    }
+
+    async function selectDate(dateStr) {
+      state.currentDate = dateStr;
+      await loadPhotosForDate();
+      await refreshView();
+    }
+
+    document.getElementById("cal-year-prev").addEventListener("click", () => {
+      state.calMonth = new Date(state.calMonth.getFullYear() - 1, state.calMonth.getMonth(), 1);
+      renderCalendar();
+    });
+    document.getElementById("cal-year-next").addEventListener("click", () => {
+      state.calMonth = new Date(state.calMonth.getFullYear() + 1, state.calMonth.getMonth(), 1);
+      renderCalendar();
+    });
+    document.getElementById("cal-month-prev").addEventListener("click", () => {
+      state.calMonth = new Date(state.calMonth.getFullYear(), state.calMonth.getMonth() - 1, 1);
+      renderCalendar();
+    });
+    document.getElementById("cal-month-next").addEventListener("click", () => {
+      state.calMonth = new Date(state.calMonth.getFullYear(), state.calMonth.getMonth() + 1, 1);
+      renderCalendar();
+    });
+
+    async function loadPhotosForDate() {
+      revokeBlobUrls();
+      state.photos = settings.cacheEnabled ? await YoloStore.listByDate(state.currentDate) : [];
+      state.photos.forEach(p => { p.cached = true; });
+      state.selectedId = state.photos.length ? state.photos[state.photos.length - 1].id : null;
+    }
+
+    // ====================================================================
+    // RENDER
+    // ====================================================================
+    function refreshView() {
+      renderGallery();
+      renderCalendar();
+      syncHeaderActions();
+    }
+
+    function renderGallery() {
+      gallery.innerHTML = state.photos.map((p, i) => photoCard(p, i)).join("");
+      for (const p of state.photos) {
+        const canvas = document.getElementById("canvas-" + p.id);
+        const img = gallery.querySelector(`#card-${p.id} img`);
+        if (!canvas || !img) continue;
+        const url = getBlobUrl(p);
+        if (img.src !== url) img.src = url;
+        const drawIt = () => {
+          if (img.naturalWidth && img.naturalHeight) {
+            state.detector.draw(canvas, img, p.detections, {
+              classColors: settings.classColors, maxSize: MAX_DRAW_SIZE,
+            });
+          } else {
+            img.addEventListener("load", () => state.detector.draw(canvas, img, p.detections, {
+              classColors: settings.classColors, maxSize: MAX_DRAW_SIZE,
+            }), { once: true });
+          }
+        };
+        drawIt();
+        if (state.zoomedCards.has(p.id)) {
+          const wrap = gallery.querySelector(`#card-${p.id} .photo-wrap`);
+          if (wrap) applyZoom(wrap, p.id, true);
+        }
+      }
+    }
+
+    function photoCard(photo, idx) {
+      const totalLabel = `<span class="total-label">T = <b>${photo.total}</b></span>`;
+      const emptyChip = photo.emptyCount > 0
+        ? `<span class="empty-chip">⚪ ${photo.emptyCount} vacío${photo.emptyCount>1?'s':''}</span>`
+        : "";
+      const countCircles = Object.entries(photo.byClass).sort((a, b) => b[1] - a[1]).map(([cls, n]) => {
+        const color = settings.classColors[CLASES.indexOf(cls) % settings.classColors.length];
+        return `<span class="count-circle" style="background:${color}" title="Clase ${cls}: ${n}">${n}</span>`;
+      }).join("");
+      const time = new Date(photo.addedAt);
+      const timeChip = `<span class="time-chip">⏱ ${String(time.getHours()).padStart(2,"0")}:${String(time.getMinutes()).padStart(2,"0")}:${String(time.getSeconds()).padStart(2,"0")}</span>`;
+      let deltasHtml;
+      if (idx > 0) {
+        const prev = state.photos[idx - 1];
+        const allClasses = new Set([...Object.keys(prev.byClass), ...Object.keys(photo.byClass)]);
+        const deltas = [...allClasses].sort().map(cls => {
+          const delta = (photo.byClass[cls] || 0) - (prev.byClass[cls] || 0);
+          if (delta === 0) return null;
+          const color = settings.classColors[CLASES.indexOf(cls) % settings.classColors.length];
+          const sign = delta > 0 ? "+" : "";
+          return `<span class="delta-chip ${delta > 0 ? 'pos' : 'neg'}"><span class="dc-dot" style="background:${color}"></span>${sign}${delta}</span>`;
+        }).filter(Boolean).join("");
+        deltasHtml = deltas ? `<div class="deltas">${deltas}</div>` : `<span style="color:var(--muted);font-size:10px">sin cambios</span>`;
+      } else deltasHtml = `<span style="color:var(--muted);font-size:10px">primera foto</span>`;
+      const cachedTag = photo.cached
+        ? `<span class="cached-tag">💾 caché</span>`
+        : `<span class="no-cache-tag">🆕 nuevo</span>`;
+      const exif = photo.exif || {};
+      const exifHtml = `
+        <div class="exif-grid">
+          <div><b>Fecha:</b> ${exif["DateTimeOriginal"] || exif["DateTime"] || "—"}</div>
+          <div><b>Cámara:</b> ${exif["Model"] || "—"} (${exif["Make"] || "—"})</div>
+          <div><b>Resolución:</b> ${exif["ExifImageWidth"] || "—"}×${exif["ExifImageHeight"] || "—"}</div>
+          <div><b>Flash:</b> ${exif["Flash"] || "—"}</div>
+          <div><b>ISO:</b> ${exif["ISOSpeedRatings"] || "—"}</div>
+          <div><b>Exp:</b> ${exif["ExposureTime"] || "—"} · f/${exif["FNumber"] || "—"}</div>
+          <div class="more-link" onclick="showExif('${photo.id}')">Ver todas las propiedades →</div>
+        </div>
+      `;
+      const selectedCls = photo.id === state.selectedId ? "selected" : "";
+      return `
+        <div class="photo-card ${selectedCls}" id="card-${photo.id}" data-id="${photo.id}">
+          <div class="photo-head">${totalLabel}${emptyChip}<div class="count-circles">${countCircles}</div></div>
+          <div class="photo-wrap" id="wrap-${photo.id}" onclick="selectPhoto('${photo.id}')" ondblclick="toggleZoom('${photo.id}')">
+            <span class="photo-name-float">${photo.name}</span>
+            <button class="photo-zoom-btn" onclick="event.stopPropagation(); toggleZoom('${photo.id}')" title="Zoom 200%">🔍</button>
+            <img alt="${photo.name}">
+            <canvas id="canvas-${photo.id}"></canvas>
+          </div>
+          <div class="photo-stats">${timeChip}${deltasHtml}${cachedTag}</div>
+          <div class="photo-exif" id="exif-${photo.id}">${exifHtml}</div>
+        </div>
+      `;
+    }
+
+    window.selectPhoto = function(id) {
+      state.selectedId = id;
+      document.querySelectorAll(".photo-card").forEach(c => c.classList.toggle("selected", c.dataset.id === id));
+      syncHeaderActions();
+    };
+
+    // ====================================================================
+    // ZOOM INLINE (4): agranda la foto DENTRO del card, con drag
+    // ====================================================================
+    let zoomPan = {};
+
+    window.toggleZoom = function(id) {
+      if (!settings.zoomInline) return;
+      const wrap = document.getElementById("wrap-" + id);
+      if (!wrap) return;
+      const isZoomed = wrap.classList.contains("zoomed");
+      if (isZoomed) {
+        wrap.classList.remove("zoomed");
+        state.zoomedCards.delete(id);
+        const btn = wrap.querySelector(".photo-zoom-btn");
+        if (btn) btn.classList.remove("active");
+        const img = wrap.querySelector("img");
+        const canvas = wrap.querySelector("canvas");
+        if (img) img.style.transform = "";
+        if (canvas) canvas.style.transform = "";
+        delete zoomPan[id];
+      } else {
+        applyZoom(wrap, id, false);
+      }
+    };
+
+    function applyZoom(wrap, id, silent) {
+      wrap.classList.add("zoomed");
+      state.zoomedCards.add(id);
+      const btn = wrap.querySelector(".photo-zoom-btn");
+      if (btn) btn.classList.add("active");
+      zoomPan[id] = { x: 0, y: 0, dragging: false, startX: 0, startY: 0 };
+      updateZoomTransform(id);
+      if (!silent && btn) {
+        btn.animate([{transform:"scale(1.3)"},{transform:"scale(1)"}], {duration: 200});
+      }
+    }
+
+    function updateZoomTransform(id) {
+      const p = zoomPan[id]; if (!p) return;
+      const wrap = document.getElementById("wrap-" + id); if (!wrap) return;
+      const img = wrap.querySelector("img");
+      const canvas = wrap.querySelector("canvas");
+      const t = `translate(${p.x}px, ${p.y}px) scale(2)`;
+      if (img) img.style.transform = t;
+      if (canvas) canvas.style.transform = t;
+    }
+
+    gallery.addEventListener("mousedown", (e) => {
+      const wrap = e.target.closest(".photo-wrap.zoomed");
+      if (!wrap) return;
+      const id = wrap.id.replace("wrap-", "");
+      const p = zoomPan[id]; if (!p) return;
+      p.dragging = true; p.startX = e.clientX; p.startY = e.clientY;
+      wrap.classList.add("dragging");
+      e.preventDefault();
+    });
+    window.addEventListener("mousemove", (e) => {
+      for (const id in zoomPan) {
+        const p = zoomPan[id];
+        if (!p.dragging) continue;
+        p.x += e.clientX - p.startX;
+        p.y += e.clientY - p.startY;
+        p.startX = e.clientX; p.startY = e.clientY;
+        updateZoomTransform(id);
+      }
+    });
+    window.addEventListener("mouseup", () => {
+      for (const id in zoomPan) {
+        if (zoomPan[id].dragging) {
+          zoomPan[id].dragging = false;
+          const wrap = document.getElementById("wrap-" + id);
+          if (wrap) wrap.classList.remove("dragging");
+        }
+      }
+    });
+    gallery.addEventListener("touchstart", (e) => {
+      const wrap = e.target.closest(".photo-wrap.zoomed");
+      if (!wrap || e.touches.length !== 1) return;
+      const id = wrap.id.replace("wrap-", "");
+      const p = zoomPan[id]; if (!p) return;
+      p.dragging = true; p.startX = e.touches[0].clientX; p.startY = e.touches[0].clientY;
+    }, { passive: true });
+    gallery.addEventListener("touchmove", (e) => {
+      if (e.touches.length !== 1) return;
+      for (const id in zoomPan) {
+        const p = zoomPan[id];
+        if (!p.dragging) continue;
+        p.x += e.touches[0].clientX - p.startX;
+        p.y += e.touches[0].clientY - p.startY;
+        p.startX = e.touches[0].clientX; p.startY = e.touches[0].clientY;
+        updateZoomTransform(id);
+      }
+    }, { passive: true });
+    gallery.addEventListener("touchend", () => {
+      for (const id in zoomPan) zoomPan[id].dragging = false;
+    });
+
+    // ====================================================================
+    // INIT
+    // ====================================================================
+    await refreshDatesWithPhotos();
+    await loadPhotosForDate();
+    await refreshView();
+
+    if (state.photos.length === 0 && settings.cacheEnabled &&
+        (location.hostname === "localhost" || location.hostname === "127.0.0.1")) {
+      try {
+        for (const name of ["./0.jpg", "./1.jpg"]) {
+          const r = await fetch(name);
+          if (!r.ok) continue;
+          const blob = await r.blob();
+          const file = new File([blob], name.split("/").pop(), { type: blob.type });
+          await addPhotoFromFile(file);
+        }
+      } catch (e) { console.log("No fotos de ejemplo:", e.message); }
+    }
+  </script>
+</body>
+</html>
